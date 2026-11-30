@@ -1,6 +1,5 @@
 import { Routes, Route, Navigate, useLocation, useParams } from "react-router";
 import { lazy, Suspense } from "react";
-import StealthLayout from "@/components/layout/stealth-layout";
 import { LaunchAccountGate } from "@/features/auth/launch-account-switch";
 import { MagicLinkHandoff } from "@/features/auth/magic-link-handoff";
 import { ChannelGate } from "@/features/channel-gate/channel-gate";
@@ -76,6 +75,7 @@ function WelcomeAlias() {
   return <Navigate to={`/sign-in${search}`} replace />;
 }
 
+const StealthLayout = lazy(() => import("@/components/layout/stealth-layout"));
 const ContextRouter = lazy(() => import("@/features/auth/context-router"));
 const WebHomePage = lazy(() => import("@/features/auth/web-home-page"));
 const TmaBootstrapPage = lazy(() => import("@/features/auth/tma-bootstrap-page"));

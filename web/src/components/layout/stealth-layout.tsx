@@ -44,6 +44,7 @@ import { useServiceWorkerNavigate } from "@/lib/sw-navigate";
 import { readTelegramLaunchInitData } from "@/lib/telegram-launch-params";
 import { resolveAppBackgroundKind } from "@/types/branding";
 import { usePageBackdropStore } from "@/stores/page-backdrop.store";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 type Surface = "tma" | "pwa" | "browser";
 type FormFactor = "mobile" | "tablet" | "desktop";
@@ -414,6 +415,7 @@ export default function StealthLayout() {
     // Desktop shell: persistent left sidebar + a wider, centred content
     // column. Same routes/pages as mobile — only the chrome differs.
     return (
+      <TooltipProvider delayDuration={300}>
       <OperatorTimeZoneProvider>
       <OnboardingTourProvider>
         <div className="relative flex h-dvh w-full overflow-hidden bg-(--brand-bg-primary) text-foreground">
@@ -455,10 +457,12 @@ export default function StealthLayout() {
         <HintController audience={hintAudience} />
       </OnboardingTourProvider>
       </OperatorTimeZoneProvider>
+      </TooltipProvider>
     );
   }
 
   return (
+    <TooltipProvider delayDuration={300}>
     <OperatorTimeZoneProvider>
     <OnboardingTourProvider>
       {/* Full-viewport branded backdrop; the cabinet itself lives in a
@@ -579,6 +583,7 @@ export default function StealthLayout() {
       <HintController audience={hintAudience} />
     </OnboardingTourProvider>
     </OperatorTimeZoneProvider>
+    </TooltipProvider>
   );
 }
 

@@ -16,6 +16,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 
 import { documentNamesOf } from "./document-title.js";
+import { optimizeBrandingAsset } from "./branding-image-optimize.js";
 
 // ── Default (Reiwa) PWA icons, served as static files from web/dist ──────────
 const DEFAULT_ICONS = [
@@ -374,6 +375,23 @@ export class BrandingAssetCache {
    * `null` when the file is invalid, or unavailable both in cache and upstream
    * (the caller then serves the default icon).
    */
+
+  /**
+   * Recompress a large raster and replace the on-disk copy when the result is
+   * smaller. Same path, same content type — only the bytes change. Failures
+   * and already-small files leave the original buffer in place.
+   */
+  private async maybeOptimize(file: string, cachePath: string, buffer: Buffer): Promise<Buffer> {
+    const ext = path.extname(file).toLowerCase();
+    const optimized = await optimizeBrandingAsset(buffer, ext);
+    if (optimized.length < buffer.length) {
+      await this.ensureDir();
+      await fs.writeFile(cachePath, optimized, { mode: 0o644 }).catch((): void => undefined);
+      return optimized;
+    }
+    return buffer;
+  }
+
   public async resolve(input: {
     readonly file: string;
     readonly adminBaseUrl: string | null;
@@ -388,7 +406,7 @@ export class BrandingAssetCache {
 
     // 1. Serve from disk cache when present.
     try {
-      const buffer = await fs.readFile(cachePath);
+      const buffer = await this.maybeOptimize(file, cachePath, await fs.readFile(cachePath));
       void this.touch(cachePath);
       return { buffer, contentType };
     } catch {
@@ -400,7 +418,11 @@ export class BrandingAssetCache {
     try {
       const upstream = await fetch(`${adminBaseUrl}/uploads/branding/${file}`);
       if (!upstream.ok || !upstream.body) return null;
-      const buffer = Buffer.from(await upstream.arrayBuffer());
+      const buffer = await this.maybeOptimize(
+        file,
+        cachePath,
+        Buffer.from(await upstream.arrayBuffer()),
+      );
       await this.ensureDir();
       await fs.writeFile(cachePath, buffer, { mode: 0o644 }).catch((): void => undefined);
       const upstreamType = upstream.headers.get("content-type");

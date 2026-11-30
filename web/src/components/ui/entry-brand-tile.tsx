@@ -1,4 +1,3 @@
-import { motion } from 'motion/react'
 import type { CSSProperties } from 'react'
 
 import { useBranding } from '@/lib/branding-provider'
@@ -68,19 +67,11 @@ export function EntryBrandTile({ size = 'md', className }: EntryBrandTileProps) 
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      // A tween, not the spring this used to carry. `damping: 20,
-      // stiffness: 200` is ζ = 20 / (2·√200) = 0.707, which overshoots its
-      // target by e^(-π) ≈ 4.3% — invisible on an opacity that the compositor
-      // clamps at 1, but it means the declared motion is not the motion that
-      // runs. The tween's 0.4s matches that spring's 2% settling time
-      // (4 / (ζ·ω_n) = 4 / 10), so the entrance is unchanged and the
-      // declaration is now honest about being a plain fade.
-      transition={{ type: 'tween', duration: 0.4, ease: 'easeOut' }}
-      className={className}
-    >
+    // Opacity-only CSS fade (`.entry-fade`), not `motion`. The tile can carry
+    // backdrop-filter, and a geometry animation would re-blur the backdrop
+    // every frame on WebKit. CSS keeps the 0.4s ease-out fade without pulling
+    // the 130 KB motion runtime into the login graph.
+    <div className={['entry-fade', className].filter(Boolean).join(' ')}>
       <div
         data-entry-brand-tile={size}
         data-entry-brand-frame={logo.frame}
@@ -95,6 +86,6 @@ export function EntryBrandTile({ size = 'md', className }: EntryBrandTileProps) 
           }}
         />
       </div>
-    </motion.div>
+    </div>
   )
 }

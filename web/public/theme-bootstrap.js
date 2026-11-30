@@ -1073,3 +1073,33 @@
     // remains the deterministic fallback.
   }
 })();
+
+(function bootstrapLowMemoryUi() {
+  try {
+    var root = document.documentElement;
+    var nav = window.navigator || {};
+    var ua = nav.userAgent || "";
+    var isiOS =
+      /iP(?:hone|ad|od)/.test(ua) ||
+      (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
+    if (isiOS) root.setAttribute("data-ios", "");
+
+    var lowMemory = false;
+    if (
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-transparency: reduce)").matches
+    ) {
+      lowMemory = true;
+    }
+    if (typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4) {
+      lowMemory = true;
+    }
+    var iosVersion = 0;
+    var match = /(?:iP(?:hone|ad|od).*?OS |CPU OS )(\d+)[._]/.exec(ua);
+    if (match) iosVersion = parseInt(match[1], 10);
+    if (isiOS && iosVersion > 0 && iosVersion < 17) lowMemory = true;
+    if (lowMemory) root.classList.add("low-memory-ui");
+  } catch (_error) {
+    // A UA parse failure must not block theme bootstrap.
+  }
+})();
