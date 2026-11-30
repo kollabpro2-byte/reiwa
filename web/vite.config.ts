@@ -87,28 +87,28 @@ export default defineConfig({
         // `index` chunk and lets browsers reuse vendors across deploys (app
         // code changes far more often than these libraries).
         //
-        // NOTE: three.js / @react-three / postprocessing / ogl are deliberately
-        // NOT grouped here — they are reachable only through `React.lazy`
-        // effect modules, so leaving them to split naturally keeps each
-        // lazily-loaded effect payload small instead of forcing one giant
-        // vendor chunk.
+        // NOTE: do not dump leftover node_modules into a catch-all
+        // `vendor` chunk. Rolldown will merge ungrouped motion/radix into
+        // that shared chunk, and the login entry already imports it.
+        // Leave those libraries (and three.js) ungrouped so they stay on
+        // the lazy routes that actually import them. Named chunks are only
+        // for libraries the login graph itself needs. Assign react-vendor
+        // first so jsx-runtime cannot be absorbed into some other chunk.
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return
-          // three / @react-three / postprocessing / ogl intentionally left to
-          // split naturally (see note above) so they stay lazily loaded.
-          if (/[\\/]node_modules[\\/](three|@react-three|postprocessing|ogl)[\\/]/.test(id))
+          if (id.includes('jsx-runtime') || id.includes('jsx-dev-runtime')) return 'react-vendor'
+          if (/[\\/]node_modules[\\/](react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor'
+          // `react` as its own path segment — not `@floating-ui/react-dom`
+          // or a package folder that merely starts with "react".
+          if (/[\\/]node_modules[\\/]react[\\/]/.test(id)) return 'react-vendor'
+          if (/[\\/]node_modules[\\/](three|@react-three|postprocessing|ogl|motion|framer-motion|radix-ui|@radix-ui)[\\/]/.test(id))
             return
           if (/[\\/]node_modules[\\/]lottie-web[\\/]/.test(id)) return 'lottie-vendor'
           if (/[\\/]node_modules[\\/](react-router|react-router-dom|@remix-run)[\\/]/.test(id))
             return 'router-vendor'
           if (/[\\/]node_modules[\\/]@tanstack[\\/]/.test(id)) return 'query-vendor'
           if (/[\\/]node_modules[\\/](i18next|react-i18next)[\\/]/.test(id)) return 'i18n-vendor'
-          if (/[\\/]node_modules[\\/](motion|framer-motion)[\\/]/.test(id)) return 'motion-vendor'
-          if (/[\\/]node_modules[\\/](radix-ui|@radix-ui)[\\/]/.test(id)) return 'radix-vendor'
           if (/[\\/]node_modules[\\/]qrcode[\\/]/.test(id)) return 'qrcode-vendor'
-          if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id))
-            return 'react-vendor'
-          return 'vendor'
         },
       },
     },

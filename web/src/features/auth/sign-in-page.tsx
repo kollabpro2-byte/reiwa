@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react'
 import { useNavigate, Link, useLocation, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { NetworkBg } from '@/components/ui/network-bg'
 import { EntryBrandTile } from '@/components/ui/entry-brand-tile'
@@ -215,29 +214,21 @@ export default function SignInPage() {
         <EntryBrandTile />
 
         {/* Title */}
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.15 }}
-          className="text-center"
-        >
+        <div className="entry-fade entry-fade-d15 text-center">
           <h1 className="text-2xl font-bold tracking-wide text-[color:var(--brand-foreground)]">
             {t('auth.signInTitle')}
           </h1>
           <p className="mt-1 text-sm text-[color:var(--brand-muted-foreground)]">
             {t('auth.signInDescription')}
           </p>
-        </motion.div>
+        </div>
 
-        {/* Form. Opacity-only entrance: the glass inputs inside carry
+        {/* Form. Opacity-only CSS fade: the glass inputs inside carry
             backdrop-filter, and moving them (y-slide) re-blurs their backdrop
             every frame on WebKit. */}
-        <motion.form
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.25 }}
+        <form
           onSubmit={handleSubmit}
-          className="flex w-full flex-col gap-4"
+          className="entry-fade entry-fade-d25 flex w-full flex-col gap-4"
           noValidate
         >
           {/* Username field */}
@@ -280,10 +271,8 @@ export default function SignInPage() {
 
           {/* No password set yet: where the link to set one went. */}
           {passwordNotSet !== null && (
-            <motion.div
-              initial={{ opacity: 0, y: -4 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="flex flex-col items-center gap-3 rounded-xl border border-(--brand-ink)/30 bg-(--brand-ink)/10 px-4 py-3 text-center text-sm text-[color:var(--brand-foreground)]"
+            <div
+              className="entry-fade flex flex-col items-center gap-3 rounded-xl border border-(--brand-ink)/30 bg-(--brand-ink)/10 px-4 py-3 text-center text-sm text-[color:var(--brand-foreground)]"
               role="status"
               data-testid="signin-password-not-set"
               data-delivery={passwordNotSet}
@@ -300,21 +289,19 @@ export default function SignInPage() {
                   {t('auth.passwordNotSet.openBot')}
                 </a>
               )}
-            </motion.div>
+            </div>
           )}
 
           {/* Error display */}
           {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -4 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400"
+            <div
+              className="entry-fade rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-red-400"
               role="alert"
             >
               {rateLimitSeconds > 0
                 ? t('auth.rateLimited', { seconds: rateLimitSeconds })
                 : error}
-            </motion.div>
+            </div>
           )}
 
           {/* Submit button */}
@@ -328,25 +315,15 @@ export default function SignInPage() {
           >
             {isSubmitting ? t('auth.signingIn') : t('auth.signInButton')}
           </StadiumButton>
-        </motion.form>
+        </form>
 
         {/* External sign-in (renders nothing when no providers are enabled) */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.32 }}
-          className="w-full"
-        >
+        <div className="entry-fade entry-fade-d32 w-full">
           <ExternalAuthButtons />
-        </motion.div>
+        </div>
 
         {/* Links */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-          className="flex flex-col items-center gap-2 text-sm"
-        >
+        <div className="entry-fade entry-fade-d40 flex flex-col items-center gap-2 text-sm">
           <Link
             to="/recover"
             className="text-[color:var(--brand-muted-foreground)] transition-colors hover:text-(--brand-ink-text)"
@@ -363,7 +340,7 @@ export default function SignInPage() {
             </Link>
           </span>
           <GuestSupportLink />
-        </motion.div>
+        </div>
       </div>
     </div>
   )

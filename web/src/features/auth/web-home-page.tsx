@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { motion } from 'motion/react'
 
 import { NetworkBg } from '@/components/ui/network-bg'
 import { EntryBrandTile } from '@/components/ui/entry-brand-tile'
@@ -93,6 +92,14 @@ function takeNextDestination(): string | null {
  * explains why the two cases cannot share one.
  */
 const BROWSER_SDK_WAIT_MS = 1500
+
+/**
+ * Ceiling on the cookie probe at `/`. Axios still has a 30s default for every
+ * other request; this timer is only for first paint of a visitor stuck on the
+ * splash. A hanging GET /api/v1/session used to leave a black screen until
+ * that 30s elapsed. On timeout or error the form is the fallback, not a hang.
+ */
+const SESSION_PROBE_TIMEOUT_MS = 4_000
 
 export default function WebHomePage() {
   const navigate    = useNavigate()
@@ -196,13 +203,23 @@ export default function WebHomePage() {
       // session" for a full minute, sending a signed-in visitor to /sign-in.
       // The cost of 0 is one extra round-trip when the root probe happened to
       // land first; the cost of 60_000 is routing on a swallowed error.
+      //
+      // The form is not shown until this probe settles, same order as before.
+      // The 4s cap is only a fallback: axios's 30s default still applies to
+      // every other request, but a hanging probe must not keep the splash
+      // (a black screen on a low-memory iPhone) until that default fires.
       try {
-        const session = await queryClient.fetchQuery({
-          queryKey: SESSION_QUERY_KEY,
-          queryFn: fetchSessionOrNull,
-          staleTime: 0,
-          retry: false,
-        })
+        const session = await Promise.race([
+          queryClient.fetchQuery({
+            queryKey: SESSION_QUERY_KEY,
+            queryFn: fetchSessionOrNull,
+            staleTime: 0,
+            retry: false,
+          }),
+          new Promise<null>((resolve) => {
+            window.setTimeout(() => resolve(null), SESSION_PROBE_TIMEOUT_MS)
+          }),
+        ])
         if (session) {
           // Where a link was going, when one says so: an expired bot link to
           // `/renew` opened by somebody who is still signed in belongs on
@@ -221,8 +238,9 @@ export default function WebHomePage() {
         // forever instead of falling through to the decision below.
       }
 
-      // Step 3 — unauthenticated browser visitor: the sign-in form, straight
-      // away and with no request. `keepQuery` carries the ad's marks to it.
+      // Step 3 — unauthenticated browser visitor, or a probe that timed out
+      // or failed: the sign-in form, with no further request. `keepQuery`
+      // carries the ad's marks to it.
       navigate(keepQuery('/sign-in'), { replace: true })
     })()
   }, [navigate, queryClient])
@@ -234,31 +252,22 @@ export default function WebHomePage() {
       <div className="relative z-10 flex flex-col items-center gap-8 px-8 text-center">
         <EntryBrandTile size="lg" />
 
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2 }}
-        >
+        <div className="entry-fade entry-fade-d20">
           <h1 className="text-3xl font-bold tracking-[0.15em] text-[color:var(--brand-foreground)] uppercase">
             {branding.brandName}
           </h1>
           <p className="mt-1 text-sm tracking-widest text-[color:var(--brand-muted-foreground)] uppercase">
             {branding.tagline?.trim() || t('bootstrap.tagline')}
           </p>
-        </motion.div>
+        </div>
 
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-          className="flex items-center gap-3 text-sm text-[color:var(--brand-muted-foreground)]"
-        >
+        <div className="entry-fade entry-fade-d40 flex items-center gap-3 text-sm text-[color:var(--brand-muted-foreground)]">
           <span
             className="h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
             style={{ borderColor: 'var(--brand-ink)', borderTopColor: 'transparent' }}
           />
           {statusKey === 'signin' ? t('bootstrap.connectingViaTelegram') : t('bootstrap.connecting')}
-        </motion.div>
+        </div>
       </div>
     </div>
   )
