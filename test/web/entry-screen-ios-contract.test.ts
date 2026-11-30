@@ -139,19 +139,11 @@ describe("entry screens never animate geometry on a blurred backdrop", () => {
       ENTRY_TILE_SOURCE,
       "EntryBrandTile no longer declares a backdrop filter — if that is deliberate this whole rule is moot and should go with it, not stay green",
     ).toContain("backdropFilter");
-    for (const prop of ["initial={{", "animate={{"]) {
-      const start = ENTRY_TILE_SOURCE.indexOf(prop);
-      expect(start, `EntryBrandTile lost its ${prop} entrance`).toBeGreaterThanOrEqual(0);
-      const body = ENTRY_TILE_SOURCE.slice(
-        start + prop.length,
-        ENTRY_TILE_SOURCE.indexOf("}}", start),
-      );
-      expect(
-        body,
-        `EntryBrandTile animates geometry in ${prop} — it carries backdrop-blur-xl, so WebKit re-blurs its whole backdrop on every frame`,
-      ).not.toMatch(GEOMETRY_PROPERTIES);
-      expect(body).toContain("opacity");
-    }
+    // Entrance is a CSS opacity fade (`.entry-fade`), not `motion`: the login
+    // graph must not pay for that runtime. Geometry remains forbidden.
+    expect(ENTRY_TILE_SOURCE).not.toMatch(/from\s+['"]motion/);
+    expect(ENTRY_TILE_SOURCE).toContain("entry-fade");
+    expect(ENTRY_TILE_SOURCE).not.toMatch(GEOMETRY_PROPERTIES);
   });
 
   it("routes every entry screen's logo through that one tile", () => {

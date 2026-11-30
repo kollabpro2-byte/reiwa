@@ -350,6 +350,58 @@ body {
 }
 .glass-icon-btn:active { transform: scale(0.94); }
 
+/* Low-memory / reduced-transparency: solid glass, no backdrop-filter.
+   `html.low-memory-ui` is set early by theme-bootstrap.js (deviceMemory ≤ 4
+   or iOS < 17). Auth screens on any iOS also skip the filter — WebKit's
+   backdrop cost on a 3–4 GB phone is enough to Jetsam the tab before the
+   login form paints, including iPhone XS-class devices on later iOS. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass-card,
+  .glass-input,
+  .glass-icon-btn {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: color-mix(in srgb, var(--color-surface) 92%, var(--brand-bg-primary));
+  }
+}
+html.low-memory-ui .glass-card,
+html.low-memory-ui .glass-input,
+html.low-memory-ui .glass-icon-btn,
+html.low-memory-ui [data-entry-brand-tile] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: color-mix(in srgb, var(--color-surface) 92%, var(--brand-bg-primary));
+}
+html[data-ios] .entry-scroller .glass-input,
+html[data-ios] .entry-scroller [data-entry-brand-tile],
+html[data-ios] .entry-scroller .backdrop-blur-xl {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: color-mix(in srgb, var(--color-surface) 92%, var(--brand-bg-primary));
+}
+
+/* Opacity-only entrance for auth screens. Replaces `motion` so the login
+   graph does not load that runtime. Geometry (translate/scale) is forbidden
+   here: a fade on a backdrop-filtered node is cheap; a slide is not. */
+@keyframes entry-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.entry-fade {
+  animation: entry-fade 0.4s ease-out both;
+}
+.entry-fade-d15 { animation-delay: 0.15s; }
+.entry-fade-d20 { animation-delay: 0.2s; }
+.entry-fade-d25 { animation-delay: 0.25s; }
+.entry-fade-d32 { animation-delay: 0.32s; }
+.entry-fade-d40 { animation-delay: 0.4s; }
+@media (prefers-reduced-motion: reduce) {
+  .entry-fade {
+    animation: none;
+  }
+}
+
+
 .theme-title { color: var(--brand-foreground); }
 .theme-muted { color: var(--brand-muted-foreground); }
 .theme-subtle {
