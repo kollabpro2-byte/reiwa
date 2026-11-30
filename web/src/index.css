@@ -395,11 +395,6 @@ html[data-ios] .entry-scroller .backdrop-blur-xl {
 .entry-fade-d25 { animation-delay: 0.25s; }
 .entry-fade-d32 { animation-delay: 0.32s; }
 .entry-fade-d40 { animation-delay: 0.4s; }
-@media (prefers-reduced-motion: reduce) {
-  .entry-fade {
-    animation: none;
-  }
-}
 
 
 .theme-title { color: var(--brand-foreground); }
@@ -934,6 +929,7 @@ html[data-ios] .entry-scroller .backdrop-blur-xl {
    block must stay below it. `@layer base` follows, and layered rules always
    lose to unlayered ones, so this beats those wherever they land. */
 @media (prefers-reduced-motion: reduce) {
+  .entry-fade { animation: none; }
   .card-effect-layer__css-fallback-blob { animation: none; }
   .icon-effect-pulse,
   .icon-effect-shake { animation: none; }

@@ -226,6 +226,7 @@ function declarationPattern(property: string): RegExp {
 const INDEX_CSS_KEYFRAMES = [
   "pulse-glow",
   "fade-up",
+  "entry-fade",
   "spin-slow",
   "card-effect-fallback-drift-a",
   "card-effect-fallback-drift-b",
