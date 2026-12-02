@@ -4,7 +4,7 @@ import { useEffect } from 'react'
  * The cabinet's half of the boot guard (`web/public/boot-guard.js`).
  *
  * The guard is a classic script that runs before this bundle. It reports a
- * boot that never completes and, after fifteen seconds without the signal below,
+ * boot that never completes and, after fifteen seconds (from navigation start) without the signal below,
  * covers the white screen with a plain-HTML retry card. It watches two window
  * globals, both written here:
  *
