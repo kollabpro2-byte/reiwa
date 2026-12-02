@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import http from 'node:http';
 
-import { createClientErrorsRouter } from '../../src/api/routes/client-errors.js';
+import {
+  createClientErrorsRouter,
+  resetBootReportBudget,
+} from '../../src/api/routes/client-errors.js';
 import { REIWA_BUILD_INFO } from '../../src/core/version.js';
 
 /**
@@ -14,6 +17,27 @@ import { REIWA_BUILD_INFO } from '../../src/core/version.js';
 function makeApp(report: (input: Record<string, unknown>) => Promise<unknown>) {
   const adminClient = { system: { reportError: report } };
   const app = express();
+  app.use(express.json());
+  app.use('/api/v1', createClientErrorsRouter({ adminClient: adminClient as never }));
+  return app;
+}
+
+function makeLoggedApp(
+  report: (input: Record<string, unknown>) => Promise<unknown>,
+  lines: Array<{ ctx: Record<string, unknown>; message: string }>,
+) {
+  const adminClient = { system: { reportError: report } };
+  const app = express();
+  app.use((req, _res, next) => {
+    (req as unknown as { log: unknown }).log = {
+      warn: (ctx: Record<string, unknown>, message: string) => lines.push({ ctx, message }),
+      info: () => undefined,
+      error: () => undefined,
+      debug: () => undefined,
+      child: () => undefined,
+    };
+    next();
+  });
   app.use(express.json());
   app.use('/api/v1', createClientErrorsRouter({ adminClient: adminClient as never }));
   return app;
@@ -106,5 +130,127 @@ describe('client-errors route', () => {
     expect(status).toBe(400);
     await new Promise((r) => setTimeout(r, 0));
     expect(report).not.toHaveBeenCalled();
+  });
+
+  describe('boot reports from boot-guard.js', () => {
+    const tgData = 'query_id%3DAAH&user%3D%7B%22id%22%3A1%7D&hash%3Dabc';
+
+    it('logs one greppable client-boot-error line, never forwards it, and answers 204', async () => {
+      resetBootReportBudget();
+      const report = vi.fn(async (_report: unknown) => ({ ok: true }));
+      const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];
+      const status = await post(makeLoggedApp(report, lines), '/api/v1/client-errors', {
+        kind: 'boot.timeout',
+        surface: 'web',
+        message: 'boot timeout',
+        url: '/sign-in',
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)',
+        stage: 'load',
+        elapsedMs: 8010,
+        readyState: 'complete',
+        online: true,
+        swControlled: 0,
+        esModules: 1,
+        scripts: ['/boot-guard.js', '/theme-bootstrap.js', '/assets/index-CyNyk2se.js'],
+        assets: ['index-CyNyk2se.js:96837:210', 'react-vendor-Df6ddNfv.js:0:0'],
+        failed: ['/assets/react-vendor-Df6ddNfv.js'],
+      });
+      expect(status).toBe(204);
+      expect(report).not.toHaveBeenCalled();
+      expect(lines).toHaveLength(1);
+      expect(lines[0].message).toBe('client-boot-error boot.timeout');
+      expect(lines[0].ctx).toMatchObject({
+        kind: 'boot.timeout',
+        stage: 'load',
+        path: '/sign-in',
+        elapsedMs: 8010,
+        readyState: 'complete',
+        swControlled: 0,
+        esModules: 1,
+        assets: ['index-CyNyk2se.js:96837:210', 'react-vendor-Df6ddNfv.js:0:0'],
+        failed: ['/assets/react-vendor-Df6ddNfv.js'],
+      });
+    });
+
+    it('keeps the query, the fragment and Telegram launch data out of the line', async () => {
+      resetBootReportBudget();
+      const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];
+      const token = '5f'.repeat(32);
+      await post(makeLoggedApp(vi.fn(async () => ({ ok: true })), lines), '/api/v1/client-errors', {
+        kind: 'boot.error',
+        message: `SyntaxError at tgWebAppData=${tgData}`,
+        url: `/renew?signin=${token}#tgWebAppData=${tgData}`,
+        filename: `https://my.example/assets/index-abc.js?x=${token}`,
+        stack: `Error\n at https://my.example/assets/index-abc.js:1:2 tgWebAppData=${tgData}`,
+        stage: 'entry',
+      });
+      expect(lines).toHaveLength(1);
+      const text = JSON.stringify(lines[0]);
+      expect(text).not.toContain(token);
+      expect(text).not.toContain('query_id');
+      expect(text).not.toContain('hash%3D');
+      expect(lines[0].ctx['path']).toBe('/renew');
+      expect(lines[0].ctx['file']).toBe('/assets/index-abc.js');
+    });
+
+    it('accepts only closed vocabularies and plain names: junk fields are dropped', async () => {
+      resetBootReportBudget();
+      const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];
+      await post(makeLoggedApp(vi.fn(async () => ({ ok: true })), lines), '/api/v1/client-errors', {
+        kind: 'boot.late',
+        message: 'late',
+        stage: 'not-a-stage',
+        readyState: 'weird',
+        elapsedMs: -5,
+        swControlled: 7,
+        scripts: ['/ok.js', '<script>alert(1)</script>', 42, 'a b'],
+        assets: 'nope',
+        injected: 'x',
+      });
+      const ctx = lines[0].ctx;
+      expect(ctx['stage']).toBe('unknown');
+      expect(ctx).not.toHaveProperty('readyState');
+      expect(ctx).not.toHaveProperty('elapsedMs');
+      expect(ctx['swControlled']).toBe(1);
+      expect(ctx['scripts']).toEqual(['/ok.js']);
+      expect(ctx).not.toHaveProperty('assets');
+      expect(ctx).not.toHaveProperty('injected');
+    });
+
+    it('drops reports over the process-wide per-minute cap but still answers 204', async () => {
+      resetBootReportBudget();
+      const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];
+      const app = makeLoggedApp(vi.fn(async () => ({ ok: true })), lines);
+      const server = http.createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as { port: number };
+      try {
+        for (let i = 0; i < 125; i += 1) {
+          const status = await new Promise<number>((resolve, reject) => {
+            const payload = JSON.stringify({ kind: 'boot.error', message: `m${i}` });
+            const req = http.request(
+              {
+                host: '127.0.0.1',
+                port,
+                path: '/api/v1/client-errors',
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
+              },
+              (res) => {
+                res.resume();
+                res.on('end', () => resolve(res.statusCode ?? 0));
+              },
+            );
+            req.on('error', reject);
+            req.end(payload);
+          });
+          expect(status).toBe(204);
+        }
+      } finally {
+        server.close();
+      }
+      expect(lines).toHaveLength(120);
+      resetBootReportBudget();
+    });
   });
 });
