@@ -32,6 +32,7 @@ import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { isStandalonePwa } from "@/hooks/use-install-prompt";
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { useSession } from "@/hooks/use-session";
+import { scheduleDeferredCacheWarmup } from "@/lib/cache-warmup";
 import { useUserRealtime } from "@/hooks/use-user-realtime";
 import { reportSurface } from "@/lib/api-client";
 import { HintController } from "@/features/hints/hint-controller";
@@ -328,6 +329,14 @@ export default function StealthLayout() {
   // above every early return, because hooks must not be conditional and the
   // shell is what every push destination renders inside.
   useServiceWorkerNavigate();
+
+  // A visitor who is already signed in never sees the sign-in page, so the
+  // service worker's deferred cache warms ~5 s after the cabinet shell mounted
+  // with a session, at an idle moment (`lib/cache-warmup.ts`).
+  const hasSession = !isLoading && Boolean(session);
+  useEffect(() => {
+    if (hasSession) scheduleDeferredCacheWarmup("cabinet-mounted");
+  }, [hasSession]);
 
   if (isLoading) {
     return <ShellLoading />;

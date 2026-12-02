@@ -3,9 +3,37 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { resolve } from 'path'
+import { collectShellFiles, markDeferredEntries } from './src/sw-deferred-precache'
+
+// The first screen's files, read off the Rollup chunk graph of the app build
+// and used by the service-worker build that follows it in the same process:
+// everything else under assets/ is marked deferred in the precache manifest
+// and downloaded only when the app asks (`src/sw-deferred-precache.ts`).
+const shellFiles = new Set<string>()
+const SIGN_IN_ROUTE_MODULES = [
+  '/src/features/auth/web-home-page.tsx',
+  '/src/features/auth/sign-in-page.tsx',
+]
 
 export default defineConfig({
   plugins: [
+    {
+      name: 'reiwa-precache-shell',
+      apply: 'build',
+      enforce: 'post',
+      writeBundle(_options, bundle) {
+        // Only the app build (the one that emits index.html), never the
+        // service worker's own build, if this plugin ever ends up in it.
+        if (!('index.html' in bundle)) return
+        shellFiles.clear()
+        for (const file of collectShellFiles(
+          bundle as unknown as Parameters<typeof collectShellFiles>[0],
+          (id) => SIGN_IN_ROUTE_MODULES.some((suffix) => id.replace(/\\/g, '/').endsWith(suffix)),
+        )) {
+          shellFiles.add(file)
+        }
+      },
+    },
     react(),
     tailwindcss(),
     VitePWA({
@@ -21,6 +49,10 @@ export default defineConfig({
         // operator actually uses. Precaching them would make every first load
         // pay for all of them; the browser fetches each one on demand instead.
         globIgnores: ['**/flags/**'],
+        // Only the shell is precached at install; the rest is marked deferred.
+        manifestTransforms: [
+          (entries) => ({ manifest: markDeferredEntries(entries, shellFiles), warnings: [] }),
+        ],
       },
       devOptions: {
         enabled: true,

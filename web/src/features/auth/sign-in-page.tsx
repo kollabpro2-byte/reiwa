@@ -14,6 +14,7 @@ import { keepQuery } from '@/lib/keep-query'
 import { nextDestinationQuery, readNextDestination, sanitizeNextDestination } from '@/lib/next-destination'
 import { useBranding } from '@/lib/branding-provider'
 import { readSignInHandoff } from './password-reset-api'
+import { requestDeferredCacheWarmup, scheduleDeferredCacheWarmup } from '@/lib/cache-warmup'
 
 // Autofocusing the username field on a touch device raises the iOS keyboard in
 // the middle of the mount animation (viewport shrink vs. entrance motion, plus
@@ -102,6 +103,13 @@ export default function SignInPage() {
     setSearchParams(searchParams, { replace: true })
   }, [searchParams, setSearchParams, t])
 
+  // The rest of the cabinet downloads while the credentials are being typed:
+  // ~5 s after this page rendered, at an idle moment, or on submit, whichever
+  // comes first (`lib/cache-warmup.ts`).
+  useEffect(() => {
+    scheduleDeferredCacheWarmup('sign-in-idle')
+  }, [])
+
   // Countdown timer for rate limiting
   useEffect(() => {
     if (rateLimitSeconds <= 0) {
@@ -133,6 +141,7 @@ export default function SignInPage() {
   const handleSubmit = useCallback(
     async (e: FormEvent) => {
       e.preventDefault()
+      requestDeferredCacheWarmup('sign-in-submit')
 
       // Don't submit if rate limited
       if (rateLimitSeconds > 0) return
