@@ -12,9 +12,14 @@ import { AppErrorBoundary } from '@/components/error-boundary'
 import { BrandingProvider } from '@/lib/branding-provider'
 import { ConfigVersionWatcherMount } from '@/lib/config-version-watcher-mount'
 import { resolveTelegramLaunchParams } from '@/lib/telegram-launch-params'
+import { BootSignal, markBootStage } from '@/lib/boot-signal'
 import App from './App'
 import '@/index.css'
 import '@/i18n/i18n'
+
+// Boot guard stage (`web/public/boot-guard.js`): every module this entry
+// imports has evaluated, and this body is running.
+markBootStage('entry')
 
 // Capture Telegram's launch parameters — here, at module scope, before React
 // exists.
@@ -79,8 +84,11 @@ installIosZoomLock()
 
 const root = document.getElementById('root')!
 
+markBootStage('render')
+
 createRoot(root).render(
   <StrictMode>
+    <BootSignal />
     <QueryClientProvider client={queryClient}>
       {/* Open pages pick up a settings change within a minute, on every route —
           cabinet, Mini App, sign-in (`lib/config-versions.ts`). */}
