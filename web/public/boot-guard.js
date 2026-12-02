@@ -1,0 +1,292 @@
+/**
+ * Boot guard: the first script in <head>, before theme-bootstrap.js and the
+ * module entry. If the cabinet never starts (the entry module fails to load or
+ * parse, a chunk is blocked, an early throw), the page is otherwise a silent
+ * white screen and nothing reaches the server. This file reports what it can
+ * to the existing public endpoint and, after WATCHDOG_MS without the app's
+ * "mounted" signal, shows a plain-HTML retry card.
+ *
+ * Constraints, all deliberate:
+ *   - Classic script, ES5 only (var / function): it must run on any iOS.
+ *   - Same-origin file, because the production CSP is `script-src 'self'`
+ *     without 'unsafe-inline'. Do not inline this into index.html.
+ *   - Never reports the query string or the hash of the page: Telegram puts
+ *     `tgWebAppData` there. Paths only. URLs in stacks are stripped the same way.
+ *   - Everything is wrapped so the guard itself can never throw into the page.
+ *
+ * The app flips `window.__reiwaBooted = true` after its first commit
+ * (`web/src/lib/boot-signal.tsx`) and moves `window.__reiwaBootStage` along:
+ * guard -> dom -> load, and entry -> render -> mounted from the bundle.
+ * Server side: `src/api/routes/client-errors.ts` logs `kind: boot.*` reports
+ * under the prefix `client-boot-error`.
+ */
+(function () {
+  var w = window;
+  var d = document;
+  if (w.__reiwaBootGuard) return;
+  w.__reiwaBootGuard = true;
+  w.__reiwaBooted = false;
+  w.__reiwaBootStage = 'guard';
+
+  var ENDPOINT = '/api/v1/client-errors';
+  var MAX_REPORTS = 5;
+  var WATCHDOG_MS = 8000;
+  var GIVE_UP_MS = 300000;
+
+  var startedAt = new Date().getTime();
+  var sent = 0;
+  var seen = {};
+  var lastMessage = '';
+  var failed = [];
+  var timeoutFired = false;
+  var overlay = null;
+
+  function elapsed() {
+    return new Date().getTime() - startedAt;
+  }
+
+  function cut(value, max) {
+    var s = value === undefined || value === null ? '' : String(value);
+    return s.length > max ? s.slice(0, max) : s;
+  }
+
+  // `?query` and `#fragment` out of anything address-shaped; the Telegram launch
+  // parameters out of free text.
+  function scrubUrls(text) {
+    return String(text)
+      .replace(/tgWebApp[A-Za-z]*=[^\s"')]*/g, 'tgWebApp=<redacted>')
+      .replace(/([A-Za-z0-9\/_.\-])[?#][^\s"')]*/g, '$1');
+  }
+
+  function stripAddress(url) {
+    return cut(String(url || '').split('#')[0].split('?')[0], 300);
+  }
+
+  function isTelegram() {
+    try {
+      return /tgWebApp/.test(w.location.hash + w.location.search);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function post(body) {
+    try {
+      if (w.navigator && w.navigator.sendBeacon && typeof Blob !== 'undefined') {
+        if (w.navigator.sendBeacon(ENDPOINT, new Blob([body], { type: 'application/json' }))) return;
+      }
+    } catch (e) {}
+    try {
+      if (typeof w.fetch === 'function') {
+        w.fetch(ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: body,
+          keepalive: true,
+          credentials: 'omit'
+        }).catch(function () {});
+        return;
+      }
+    } catch (e) {}
+    try {
+      var x = new XMLHttpRequest();
+      x.open('POST', ENDPOINT, true);
+      x.setRequestHeader('Content-Type', 'application/json');
+      x.send(body);
+    } catch (e) {}
+  }
+
+  // `force` skips the per-page cap: boot.timeout and boot.late are one-offs and
+  // the point of the guard.
+  function report(kind, message, fields, force) {
+    try {
+      var key = kind + '|' + message + '|' + ((fields && fields.filename) || '') + '|' + ((fields && fields.lineno) || '');
+      if (!force) {
+        if (seen[key] || sent >= MAX_REPORTS) return;
+        seen[key] = true;
+        sent += 1;
+      }
+      var payload = {
+        kind: kind,
+        surface: isTelegram() ? 'tma' : 'web',
+        message: cut(message, 500) || kind,
+        url: cut(w.location.pathname, 300),
+        userAgent: cut(w.navigator && w.navigator.userAgent, 300),
+        stage: cut(w.__reiwaBootStage, 32),
+        elapsedMs: elapsed(),
+        readyState: cut(d.readyState, 16),
+        online: !!(w.navigator && w.navigator.onLine)
+      };
+      var k;
+      for (k in fields) {
+        if (Object.prototype.hasOwnProperty.call(fields, k)) payload[k] = fields[k];
+      }
+      post(JSON.stringify(payload));
+    } catch (e) {}
+  }
+
+  function onScriptOrStyleFailure(el) {
+    var src = stripAddress(el.src || el.href);
+    if (!src) return;
+    var same = src.indexOf(w.location.origin) === 0 || src.charAt(0) === '/';
+    if (failed.length < 10) failed.push(cut(src.replace(w.location.origin, ''), 120));
+    lastMessage = 'resource ' + el.tagName.toLowerCase() + ' failed: ' + src.replace(w.location.origin, '');
+    // A blocked telegram.org SDK is routine on some networks; it is listed in
+    // the timeout report, not reported on its own.
+    if (same) report('boot.resource', lastMessage, { filename: cut(src, 300) });
+  }
+
+  w.addEventListener(
+    'error',
+    function (ev) {
+      try {
+        var target = ev.target;
+        if (target && target !== w && target.tagName) {
+          var tag = String(target.tagName).toUpperCase();
+          if (tag === 'SCRIPT' || tag === 'LINK') onScriptOrStyleFailure(target);
+          return;
+        }
+        var err = ev.error;
+        var message = cut(ev.message || (err && err.message) || 'error', 500);
+        lastMessage = message;
+        report('boot.error', scrubUrls(message), {
+          filename: stripAddress(ev.filename),
+          lineno: ev.lineno > 0 ? ev.lineno : undefined,
+          colno: ev.colno > 0 ? ev.colno : undefined,
+          errorName: cut(err && err.name, 64) || undefined,
+          stack: err && err.stack ? cut(scrubUrls(err.stack), 2048) : undefined
+        });
+      } catch (e) {}
+    },
+    true
+  );
+
+  w.addEventListener('unhandledrejection', function (ev) {
+    try {
+      var reason = ev.reason;
+      var message = cut(reason && reason.message ? reason.message : reason, 500) || 'unhandled rejection';
+      lastMessage = message;
+      report('boot.rejection', scrubUrls(message), {
+        errorName: cut(reason && reason.name, 64) || undefined,
+        stack: reason && reason.stack ? cut(scrubUrls(reason.stack), 2048) : undefined
+      });
+    } catch (e) {}
+  });
+
+  d.addEventListener('DOMContentLoaded', function () {
+    if (w.__reiwaBootStage === 'guard') w.__reiwaBootStage = 'dom';
+  });
+  w.addEventListener('load', function () {
+    if (w.__reiwaBootStage === 'guard' || w.__reiwaBootStage === 'dom') w.__reiwaBootStage = 'load';
+  });
+
+  // Names only: which same-origin /assets files the page asked for and how they
+  // went. `s` is the transfer size (0 for a cache hit), `t` the duration in ms.
+  function resourceSummary() {
+    var out = [];
+    try {
+      var entries = w.performance && w.performance.getEntriesByType ? w.performance.getEntriesByType('resource') : [];
+      var prefix = w.location.origin + '/assets/';
+      var i;
+      for (i = 0; i < entries.length && out.length < 40; i += 1) {
+        var e = entries[i];
+        if (e.name && e.name.indexOf(prefix) === 0) {
+          out.push(cut(e.name.slice(prefix.length).split('?')[0], 80) + ':' + Math.round(e.transferSize || 0) + ':' + Math.round(e.duration || 0));
+        }
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function scriptNames() {
+    var out = [];
+    try {
+      var list = d.scripts;
+      var i;
+      for (i = 0; i < list.length && out.length < 12; i += 1) {
+        var src = list[i].src;
+        if (src) out.push(cut(src.replace(w.location.origin, '').split('?')[0], 80));
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function showOverlay() {
+    try {
+      if (overlay || !d.body) return;
+      overlay = d.createElement('div');
+      overlay.setAttribute('id', 'reiwa-boot-fallback');
+      overlay.style.cssText =
+        'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;' +
+        'padding:24px;box-sizing:border-box;background:#0a0a0a;color:#fff;text-align:center;' +
+        'font-family:-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;';
+      var box = d.createElement('div');
+      box.style.cssText = 'max-width:320px;';
+      var title = d.createElement('div');
+      title.style.cssText = 'font-size:18px;font-weight:600;margin-bottom:16px;';
+      title.appendChild(d.createTextNode('Не удалось загрузить личный кабинет'));
+      var button = d.createElement('button');
+      button.style.cssText =
+        'font-size:16px;padding:12px 24px;border:0;border-radius:12px;background:#4a6fff;color:#fff;';
+      button.appendChild(d.createTextNode('Перезагрузить'));
+      button.addEventListener('click', function () {
+        try {
+          var loc = w.location;
+          loc.replace(loc.pathname + (loc.search ? loc.search + '&' : '?') + '_r=' + new Date().getTime() + loc.hash);
+        } catch (e) {
+          w.location.reload();
+        }
+      });
+      box.appendChild(title);
+      box.appendChild(button);
+      if (lastMessage) {
+        var note = d.createElement('div');
+        note.style.cssText = 'margin-top:16px;font-size:12px;color:#8a8a8a;word-break:break-word;';
+        note.appendChild(d.createTextNode(cut(scrubUrls(lastMessage), 160)));
+        box.appendChild(note);
+      }
+      overlay.appendChild(box);
+      d.body.appendChild(overlay);
+    } catch (e) {}
+  }
+
+  function hideOverlay() {
+    try {
+      if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    } catch (e) {}
+    overlay = null;
+  }
+
+  function extras() {
+    var controlled = 0;
+    try {
+      controlled = w.navigator.serviceWorker && w.navigator.serviceWorker.controller ? 1 : 0;
+    } catch (e) {}
+    return {
+      scripts: scriptNames(),
+      assets: resourceSummary(),
+      failed: failed.slice(0),
+      swControlled: controlled,
+      esModules: 'noModule' in d.createElement('script') ? 1 : 0
+    };
+  }
+
+  var timer = w.setInterval(function () {
+    try {
+      if (w.__reiwaBooted === true) {
+        w.clearInterval(timer);
+        hideOverlay();
+        if (timeoutFired) report('boot.late', 'app mounted after the boot timeout', {}, true);
+        return;
+      }
+      var t = elapsed();
+      if (!timeoutFired && t >= WATCHDOG_MS) {
+        timeoutFired = true;
+        var fields = extras();
+        report('boot.timeout', lastMessage ? 'boot timeout after: ' + lastMessage : 'boot timeout', fields, true);
+        showOverlay();
+      }
+      if (t >= GIVE_UP_MS) w.clearInterval(timer);
+    } catch (e) {}
+  }, 250);
+})();

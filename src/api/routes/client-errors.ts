@@ -19,6 +19,15 @@ import { getRequestLogger } from "../middleware/logger-accessor.js";
  * bounded three ways: the global `/api` rate limiter, the SPA-side
  * throttle/dedup, and the reporter's own per-minute cap (its own `web`-source
  * instance, so a noisy browser can't starve server-side reports).
+ *
+ * Boot reports (`kind: "boot.*"`) come from `web/public/boot-guard.js`, the
+ * classic script that runs before the bundle. They describe a cabinet that did
+ * not start, so they are validated field by field (closed vocabularies, bounded
+ * lists and lengths), counted against a process-wide per-minute cap on top of
+ * the `/api` limiter, and written to the log under the prefix
+ * `client-boot-error` — one greppable line each, carrying the user agent and
+ * the page PATH but no address, no query and no fragment. They are NOT forwarded
+ * to the panel firehose: one slow-network visitor must not page the developer.
  */
 export function createClientErrorsRouter(deps: { adminClient: AdminClient | null }) {
   const router = Router();
@@ -39,6 +48,17 @@ export function createClientErrorsRouter(deps: { adminClient: AdminClient | null
 
     const surface = body["surface"] === "tma" ? "tma" : "web";
     const kind = str("kind") ?? "client.error";
+
+    if (BOOT_KINDS.has(kind)) {
+      if (takeBootReportSlot()) {
+        getRequestLogger(req).warn(
+          bootReportFields(body, kind, surface, message, req.headers["user-agent"]),
+          `${BOOT_LOG_PREFIX} ${kind}`,
+        );
+      }
+      res.status(204).end();
+      return;
+    }
     const stack = str("stack");
     const componentStack = str("componentStack");
     const filename = str("filename");
@@ -85,6 +105,110 @@ export function createClientErrorsRouter(deps: { adminClient: AdminClient | null
   });
 
   return router;
+}
+
+/** Log-line prefix for boot reports: `docker logs reiwa | grep client-boot-error`. */
+export const BOOT_LOG_PREFIX = "client-boot-error";
+
+const BOOT_KINDS = new Set([
+  "boot.error",
+  "boot.resource",
+  "boot.rejection",
+  "boot.timeout",
+  "boot.late",
+]);
+const BOOT_STAGES = new Set(["guard", "dom", "load", "entry", "render", "mounted"]);
+const BOOT_READY_STATES = new Set(["loading", "interactive", "complete"]);
+
+// A cap for the whole process, on top of the per-address `/api` limiter: a
+// broken release must not turn a thousand white screens into a thousand lines
+// a second. Over the cap a report is dropped (the browser still gets its 204).
+const BOOT_REPORTS_PER_MINUTE = 120;
+let bootWindowStart = 0;
+let bootWindowCount = 0;
+
+function takeBootReportSlot(now: number = Date.now()): boolean {
+  if (now - bootWindowStart >= 60_000) {
+    bootWindowStart = now;
+    bootWindowCount = 0;
+  }
+  bootWindowCount += 1;
+  return bootWindowCount <= BOOT_REPORTS_PER_MINUTE;
+}
+
+/** Test seam: forget the per-minute count. */
+export function resetBootReportBudget(): void {
+  bootWindowStart = 0;
+  bootWindowCount = 0;
+}
+
+/** A printable-ASCII, single-line, length-bounded copy of a string. */
+function plain(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value
+    .replace(/tgWebApp[A-Za-z]*=[^\s"')]*/g, "tgWebApp=<redacted>")
+    .replace(/[^\x20-\x7E\u0400-\u04FF]/g, " ")
+    .trim()
+    .slice(0, max);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/** `/assets/…`-style names and `name:size:ms` entries: a closed alphabet. */
+function nameList(value: unknown, maxItems: number, maxLength: number): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (out.length >= maxItems) break;
+    if (typeof item === "string" && item.length <= maxLength && /^[\w.\-/:@+]+$/.test(item)) {
+      out.push(item);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function boundedInteger(value: unknown, max: number): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? Math.min(value, max)
+    : undefined;
+}
+
+function bootReportFields(
+  body: Record<string, unknown>,
+  kind: string,
+  surface: string,
+  message: string,
+  userAgentHeader: unknown,
+): Record<string, unknown> {
+  const stage = typeof body["stage"] === "string" && BOOT_STAGES.has(body["stage"]) ? body["stage"] : "unknown";
+  const readyState =
+    typeof body["readyState"] === "string" && BOOT_READY_STATES.has(body["readyState"])
+      ? body["readyState"]
+      : undefined;
+  const fields: Record<string, unknown> = {
+    kind,
+    surface,
+    stage,
+    msg: plain(message, 300) ?? kind,
+    ua: plain(typeof userAgentHeader === "string" ? userAgentHeader : undefined, 256),
+    path: addressWithoutValues(plain(body["url"], 300))?.split("?")[0],
+    file: addressWithoutValues(plain(body["filename"], 300))?.split("?")[0],
+    line: positiveInteger(body["lineno"]),
+    col: positiveInteger(body["colno"]),
+    errorName: plain(body["errorName"], 64),
+    stack: plain(body["stack"], 2048),
+    elapsedMs: boundedInteger(body["elapsedMs"], 3_600_000),
+    readyState,
+    online: typeof body["online"] === "boolean" ? body["online"] : undefined,
+    swControlled: boundedInteger(body["swControlled"], 1),
+    esModules: boundedInteger(body["esModules"], 1),
+    scripts: nameList(body["scripts"], 12, 100),
+    assets: nameList(body["assets"], 40, 140),
+    failed: nameList(body["failed"], 10, 140),
+  };
+  for (const key of Object.keys(fields)) {
+    if (fields[key] === undefined) delete fields[key];
+  }
+  return fields;
 }
 
 /**
