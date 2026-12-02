@@ -61,6 +61,7 @@ function node(tagName: string): FakeNode {
 
 function harness(options: { hash?: string; search?: string; pathname?: string; sendBeacon?: boolean } = {}) {
   let now = 1_000_000;
+  const navStart = now - 30;
   const posts: Array<Record<string, unknown>> = [];
   const pending: Array<Promise<void>> = [];
   const windowListeners = new Map<string, Listener[]>();
@@ -110,10 +111,15 @@ function harness(options: { hash?: string; search?: string; pathname?: string; s
       reload: () => replaced.push("reload"),
     },
     performance: {
-      getEntriesByType: () => [
-        { name: "https://my.example/assets/index-A.js?v=1", transferSize: 96837, duration: 210.4 },
-        { name: "https://my.example/other.js", transferSize: 1, duration: 1 },
-      ],
+      now: () => now - navStart,
+      getEntriesByType: (type: string) =>
+        type === "navigation"
+          ? [{ responseStart: 120.4, responseEnd: 180, domInteractive: 900 }]
+          : [
+              { name: "https://my.example/assets/index-A.js?v=1", transferSize: 96837, duration: 210.4 },
+              { name: "https://my.example/other.js", transferSize: 1, duration: 1 },
+              { name: "https://my.example/api/v1/session", startTime: 5000.2, responseEnd: 5400.7, transferSize: 1, duration: 400 },
+            ],
     },
     addEventListener: (type: string, fn: Listener) => {
       windowListeners.set(type, [...(windowListeners.get(type) ?? []), fn]);
@@ -298,7 +304,7 @@ describe("boot-guard.js", () => {
   it("shows nothing when the app has booted, and takes the card down when it boots late", async () => {
     const early = harness();
     early.win["__reiwaBooted"] = true;
-    early.advance(16000);
+    early.advance(3000);
     early.tick();
     await early.flush();
     expect(early.body.children).toHaveLength(0);
@@ -315,5 +321,48 @@ describe("boot-guard.js", () => {
     await late.flush();
     expect(late.body.children).toHaveLength(0);
     expect(late.posts.map((p) => p["kind"])).toEqual(["boot.timeout", "boot.late"]);
+  });
+
+  it("sends one boot.slow report with stage timings when the app mounts after 4 s", async () => {
+    const h = harness();
+    h.win["__reiwaThemeDoneAt"] = 4100.6;
+    h.advance(6000);
+    h.win["__reiwaBootTimes"] = { entry: 5600, render: 5700, mounted: 6030 };
+    h.win["__reiwaBooted"] = true;
+    h.tick();
+    h.tick();
+    await h.flush();
+    expect(h.posts).toHaveLength(1);
+    expect(h.posts[0]).toMatchObject({
+      kind: "boot.slow",
+      message: "app mounted after 6030 ms",
+      mountedMs: 6030,
+      swControlled: 0,
+      assets: ["index-A.js:96837:210"],
+      timings: {
+        guard: 30,
+        theme: 4101,
+        entry: 5600,
+        render: 5700,
+        mounted: 6030,
+        ttfb: 120,
+        html: 180,
+        domInteractive: 900,
+        sessionStart: 5000,
+        sessionEnd: 5401,
+      },
+    });
+    expect(h.isCleared()).toBe(true);
+    expect(h.body.children).toHaveLength(0);
+  });
+
+  it("sends no boot.slow when the app mounts within 4 s", async () => {
+    const h = harness();
+    h.advance(3500);
+    h.win["__reiwaBootTimes"] = { mounted: 3530 };
+    h.win["__reiwaBooted"] = true;
+    h.tick();
+    await h.flush();
+    expect(h.posts).toHaveLength(0);
   });
 });
