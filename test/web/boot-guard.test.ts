@@ -258,10 +258,10 @@ describe("boot-guard.js", () => {
     expect(calls[0].init).toMatchObject({ method: "POST", keepalive: true });
   });
 
-  it("raises the retry card and a boot.timeout report after 8 s without the booted flag", async () => {
+  it("raises the retry card and a boot.timeout report after 15 s without the booted flag", async () => {
     const h = harness({ hash: "#tgWebAppData=secret" });
     h.fire("unhandledrejection", { reason: { message: "boom", name: "Error" } });
-    h.advance(7900);
+    h.advance(14900);
     h.tick();
     expect(h.body.children).toHaveLength(0);
     h.advance(200);
@@ -287,7 +287,7 @@ describe("boot-guard.js", () => {
 
   it("reloads with a cache-busting parameter that keeps the query and the Telegram fragment", () => {
     const h = harness({ pathname: "/renew", search: "?utm=a", hash: "#tgWebAppData=keep" });
-    h.advance(8100);
+    h.advance(15100);
     h.tick();
     const button = h.body.children[0].children[0].children[1];
     button.handlers["click"]?.();
@@ -298,7 +298,7 @@ describe("boot-guard.js", () => {
   it("shows nothing when the app has booted, and takes the card down when it boots late", async () => {
     const early = harness();
     early.win["__reiwaBooted"] = true;
-    early.advance(9000);
+    early.advance(16000);
     early.tick();
     await early.flush();
     expect(early.body.children).toHaveLength(0);
@@ -306,7 +306,7 @@ describe("boot-guard.js", () => {
     expect(early.isCleared()).toBe(true);
 
     const late = harness();
-    late.advance(8100);
+    late.advance(15100);
     late.tick();
     expect(late.body.children).toHaveLength(1);
     late.win["__reiwaBooted"] = true;
