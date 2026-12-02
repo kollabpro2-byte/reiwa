@@ -30,7 +30,7 @@
 
   var ENDPOINT = '/api/v1/client-errors';
   var MAX_REPORTS = 5;
-  var WATCHDOG_MS = 8000;
+  var WATCHDOG_MS = 15000;
   var GIVE_UP_MS = 300000;
 
   var startedAt = new Date().getTime();
