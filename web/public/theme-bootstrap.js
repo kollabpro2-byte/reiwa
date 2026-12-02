@@ -725,7 +725,7 @@
         return compositeRgb(softLightBlend(textureColor, base), base, alpha);
       });
     });
-    return uniqueRgb(textured.concat(interpolateRgbStates(textured)));
+    return uniqueRgb(textured);
   }
 
   function interpolateRgbStates(samples) {
