@@ -3,8 +3,15 @@
  * module entry. If the cabinet never starts (the entry module fails to load or
  * parse, a chunk is blocked, an early throw), the page is otherwise a silent
  * white screen and nothing reaches the server. This file reports what it can
- * to the existing public endpoint and, after WATCHDOG_MS without the app's
- * "mounted" signal, shows a plain-HTML retry card.
+ * to the existing public endpoint and, after WATCHDOG_MS (counted from the
+ * start of the navigation, not from this script) without the app's "mounted"
+ * signal, reports `boot.timeout` and puts a plain-HTML card over the page.
+ *
+ * The card depends on what is known. A page that is merely slow, with no script
+ * error and no failed same-origin file, gets the neutral "still loading" card
+ * (a secondary reload button, and the page keeps loading under it). The
+ * "could not load" card is for a hard error, or for a page still not mounted at
+ * HARD_FAIL_MS. Either card leaves when the app mounts.
  *
  * Constraints, all deliberate:
  *   - Classic script, ES5 only (var / function): it must run on any iOS.
@@ -33,6 +40,8 @@
   var ENDPOINT = '/api/v1/client-errors';
   var MAX_REPORTS = 5;
   var WATCHDOG_MS = 15000;
+  // A page that has not mounted by now, with no error seen, is called failed.
+  var HARD_FAIL_MS = 60000;
   // A cabinet that DID mount, but later than this after navigation start, sends
   // one `boot.slow` report with its stage timings: the slow phones we cannot
   // reproduce tell us where their seconds went.
@@ -45,10 +54,20 @@
   var lastMessage = '';
   var failed = [];
   var timeoutFired = false;
+  var hardError = false;
   var overlay = null;
+  var overlayMode = '';
 
   function elapsed() {
     return new Date().getTime() - startedAt;
+  }
+
+  // Milliseconds since the navigation started (performance.now), which is what
+  // the visitor has been waiting; this script itself may only start seconds in,
+  // behind a slow first byte. Without performance.now: since this script ran.
+  function sinceNav() {
+    var p = perfNow();
+    return p >= 0 ? p : elapsed();
   }
 
   // Milliseconds since navigation start (performance.now), or -1 without it.
@@ -132,7 +151,7 @@
         url: cut(w.location.pathname, 300),
         userAgent: cut(w.navigator && w.navigator.userAgent, 300),
         stage: cut(w.__reiwaBootStage, 32),
-        elapsedMs: elapsed(),
+        elapsedMs: sinceNav(),
         readyState: cut(d.readyState, 16),
         online: !!(w.navigator && w.navigator.onLine)
       };
@@ -152,7 +171,10 @@
     lastMessage = 'resource ' + el.tagName.toLowerCase() + ' failed: ' + src.replace(w.location.origin, '');
     // A blocked telegram.org SDK is routine on some networks; it is listed in
     // the timeout report, not reported on its own.
-    if (same) report('boot.resource', lastMessage, { filename: cut(src, 300) });
+    if (same) {
+      hardError = true;
+      report('boot.resource', lastMessage, { filename: cut(src, 300) });
+    }
   }
 
   w.addEventListener(
@@ -168,6 +190,7 @@
         var err = ev.error;
         var message = cut(ev.message || (err && err.message) || 'error', 500);
         lastMessage = message;
+        hardError = true;
         report('boot.error', scrubUrls(message), {
           filename: stripAddress(ev.filename),
           lineno: ev.lineno > 0 ? ev.lineno : undefined,
@@ -185,6 +208,7 @@
       var reason = ev.reason;
       var message = cut(reason && reason.message ? reason.message : reason, 500) || 'unhandled rejection';
       lastMessage = message;
+      hardError = true;
       report('boot.rejection', scrubUrls(message), {
         errorName: cut(reason && reason.name, 64) || undefined,
         stack: reason && reason.stack ? cut(scrubUrls(reason.stack), 2048) : undefined
@@ -273,9 +297,12 @@
     return out;
   }
 
-  function showOverlay() {
+  // mode 'slow': neutral card, the page is still loading under it, secondary
+  // reload button. mode 'failed': the page is broken or hopeless, primary button.
+  function showOverlay(mode) {
     try {
       if (overlay || !d.body) return;
+      overlayMode = mode;
       overlay = d.createElement('div');
       overlay.setAttribute('id', 'reiwa-boot-fallback');
       overlay.style.cssText =
@@ -286,10 +313,14 @@
       box.style.cssText = 'max-width:320px;';
       var title = d.createElement('div');
       title.style.cssText = 'font-size:18px;font-weight:600;margin-bottom:16px;';
-      title.appendChild(d.createTextNode('Не удалось загрузить личный кабинет'));
+      title.appendChild(
+        d.createTextNode(mode === 'slow' ? 'Загрузка идёт дольше обычного, подождите' : 'Не удалось загрузить личный кабинет')
+      );
       var button = d.createElement('button');
       button.style.cssText =
-        'font-size:16px;padding:12px 24px;border:0;border-radius:12px;background:#4a6fff;color:#fff;';
+        mode === 'slow'
+          ? 'font-size:15px;padding:10px 22px;border:1px solid #3a3a3a;border-radius:12px;background:transparent;color:#b5b5b5;'
+          : 'font-size:16px;padding:12px 24px;border:0;border-radius:12px;background:#4a6fff;color:#fff;';
       button.appendChild(d.createTextNode('Перезагрузить'));
       button.addEventListener('click', function () {
         try {
@@ -301,7 +332,7 @@
       });
       box.appendChild(title);
       box.appendChild(button);
-      if (lastMessage) {
+      if (mode !== 'slow' && lastMessage) {
         var note = d.createElement('div');
         note.style.cssText = 'margin-top:16px;font-size:12px;color:#8a8a8a;word-break:break-word;';
         note.appendChild(d.createTextNode(cut(scrubUrls(lastMessage), 160)));
@@ -317,6 +348,16 @@
       if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
     } catch (e) {}
     overlay = null;
+    overlayMode = '';
+  }
+
+  // The card that fits what is known now: failed on a hard error or at
+  // HARD_FAIL_MS, otherwise the neutral one. Swaps a showing card when that changes.
+  function syncOverlay(t) {
+    var want = hardError || t >= HARD_FAIL_MS ? 'failed' : 'slow';
+    if (overlay && overlayMode === want) return;
+    hideOverlay();
+    showOverlay(want);
   }
 
   function extras() {
@@ -356,13 +397,13 @@
         }
         return;
       }
-      var t = elapsed();
+      var t = sinceNav();
       if (!timeoutFired && t >= WATCHDOG_MS) {
         timeoutFired = true;
         var fields = extras();
         report('boot.timeout', lastMessage ? 'boot timeout after: ' + lastMessage : 'boot timeout', fields, true);
-        showOverlay();
       }
+      if (timeoutFired) syncOverlay(t);
       if (t >= GIVE_UP_MS) w.clearInterval(timer);
     } catch (e) {}
   }, 250);

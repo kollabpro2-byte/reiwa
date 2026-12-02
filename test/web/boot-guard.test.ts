@@ -59,9 +59,12 @@ function node(tagName: string): FakeNode {
   return self;
 }
 
-function harness(options: { hash?: string; search?: string; pathname?: string; sendBeacon?: boolean } = {}) {
+function harness(
+  options: { hash?: string; search?: string; pathname?: string; sendBeacon?: boolean; navAge?: number } = {},
+) {
   let now = 1_000_000;
-  const navStart = now - 30;
+  // The navigation began `navAge` ms before this script ran.
+  const navStart = now - (options.navAge ?? 30);
   const posts: Array<Record<string, unknown>> = [];
   const pending: Array<Promise<void>> = [];
   const windowListeners = new Map<string, Listener[]>();
@@ -364,5 +367,98 @@ describe("boot-guard.js", () => {
     h.tick();
     await h.flush();
     expect(h.posts).toHaveLength(0);
+  });
+
+  const SLOW_TITLE = "Загрузка идёт дольше обычного, подождите";
+  const FAILED_TITLE = "Не удалось загрузить личный кабинет";
+
+  it("shows the neutral still-loading card, with a secondary button, when slow without any error", async () => {
+    const h = harness();
+    h.advance(15100);
+    h.tick();
+    await h.flush();
+    const card = h.body.children[0];
+    expect(card.children[0].children[0].text).toBe(SLOW_TITLE);
+    expect(card.children[0].children[1].text).toBe("Перезагрузить");
+    expect(card.children[0].children[1].style.cssText).toContain("background:transparent");
+    // No error note on a page that is merely slow.
+    expect(card.children[0].children).toHaveLength(2);
+    // The report is the same as before.
+    expect(h.posts.map((p) => p["kind"])).toEqual(["boot.timeout"]);
+  });
+
+  it("keeps the still-loading card until ~60 s, then calls it failed", async () => {
+    const h = harness();
+    h.advance(15100);
+    h.tick();
+    h.advance(40000);
+    h.tick();
+    expect(h.body.children).toHaveLength(1);
+    expect(h.body.children[0].children[0].children[0].text).toBe(SLOW_TITLE);
+    h.advance(5000);
+    h.tick();
+    expect(h.body.children).toHaveLength(1);
+    const card = h.body.children[0];
+    expect(card.children[0].children[0].text).toBe(FAILED_TITLE);
+    expect(card.children[0].children[1].style.cssText).toContain("background:#4a6fff");
+    // One timeout report, not one per card.
+    await h.flush();
+    expect(h.posts.filter((p) => p["kind"] === "boot.timeout")).toHaveLength(1);
+  });
+
+  it("goes straight to the failed card on a hard error, and upgrades a showing slow card when one arrives", async () => {
+    const hard = harness();
+    hard.fire("error", { target: hard.win, message: "SyntaxError: x", filename: "https://my.example/assets/a.js", error: { name: "SyntaxError" } });
+    hard.advance(15100);
+    hard.tick();
+    expect(hard.body.children[0].children[0].children[0].text).toBe(FAILED_TITLE);
+
+    const later = harness();
+    later.advance(15100);
+    later.tick();
+    expect(later.body.children[0].children[0].children[0].text).toBe(SLOW_TITLE);
+    later.fire("unhandledrejection", { reason: { message: "chunk failed", name: "Error" } });
+    later.advance(300);
+    later.tick();
+    expect(later.body.children).toHaveLength(1);
+    expect(later.body.children[0].children[0].children[0].text).toBe(FAILED_TITLE);
+    expect(later.body.children[0].children[0].children[2].text).toBe("chunk failed");
+  });
+
+  it("does not count a blocked third-party script as a hard error", () => {
+    const h = harness();
+    h.fire("error", { target: { tagName: "SCRIPT", src: "https://telegram.org/js/telegram-web-app.js" } });
+    h.advance(15100);
+    h.tick();
+    expect(h.body.children[0].children[0].children[0].text).toBe(SLOW_TITLE);
+  });
+
+  it("counts the wait from the start of the navigation, not from when the guard ran", async () => {
+    // The guard ran 17 s after the navigation began (slow first bytes).
+    const h = harness({ navAge: 17000 });
+    h.tick();
+    await h.flush();
+    expect(h.body.children).toHaveLength(1);
+    const timeout = h.posts.find((p) => p["kind"] === "boot.timeout");
+    expect(timeout).toBeDefined();
+    expect(Number(timeout?.["elapsedMs"])).toBeGreaterThanOrEqual(17000);
+
+    const fresh = harness({ navAge: 17000 });
+    fresh.win["__reiwaBooted"] = true;
+    fresh.tick();
+    expect(fresh.body.children).toHaveLength(0);
+  });
+
+  it("takes either card down when the app mounts, and reports boot.late", async () => {
+    const h = harness();
+    h.advance(15100);
+    h.tick();
+    expect(h.body.children).toHaveLength(1);
+    h.win["__reiwaBooted"] = true;
+    h.advance(500);
+    h.tick();
+    await h.flush();
+    expect(h.body.children).toHaveLength(0);
+    expect(h.posts.map((p) => p["kind"])).toEqual(["boot.timeout", "boot.late"]);
   });
 });
