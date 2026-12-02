@@ -4,7 +4,7 @@ import { useEffect } from 'react'
  * The cabinet's half of the boot guard (`web/public/boot-guard.js`).
  *
  * The guard is a classic script that runs before this bundle. It reports a
- * boot that never completes and, after eight seconds without the signal below,
+ * boot that never completes and, after fifteen seconds without the signal below,
  * covers the white screen with a plain-HTML retry card. It watches two window
  * globals, both written here:
  *
@@ -19,12 +19,23 @@ import { useEffect } from 'react'
  * Both are plain property writes that never throw: this runs on the boot path
  * of every visitor and must not become the thing that breaks it.
  */
-type BootWindow = Window & { __reiwaBootStage?: string; __reiwaBooted?: boolean }
+type BootWindow = Window & {
+  __reiwaBootStage?: string
+  __reiwaBooted?: boolean
+  __reiwaBootTimes?: Record<string, number>
+}
 
 export function markBootStage(stage: 'entry' | 'render' | 'mounted'): void {
   try {
     if (typeof window === 'undefined') return
-    ;(window as BootWindow).__reiwaBootStage = stage
+    const w = window as BootWindow
+    w.__reiwaBootStage = stage
+    // When each stage was reached (ms since navigation start), for the guard's
+    // `boot.slow` report.
+    const times = w.__reiwaBootTimes ?? (w.__reiwaBootTimes = {})
+    if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+      times[stage] = Math.round(performance.now())
+    }
   } catch {
     // a frozen window object is not a reason to stop booting
   }

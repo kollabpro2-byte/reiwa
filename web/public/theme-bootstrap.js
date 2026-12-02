@@ -1103,3 +1103,11 @@
     // A UA parse failure must not block theme bootstrap.
   }
 })();
+
+// Read by boot-guard.js for its boot.slow report: when this pre-paint script
+// finished, in ms since navigation start.
+try {
+  window.__reiwaThemeDoneAt = window.performance && window.performance.now ? window.performance.now() : undefined;
+} catch (_error) {
+  // timing only
+}
