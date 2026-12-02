@@ -116,7 +116,25 @@ const BOOT_KINDS = new Set([
   "boot.rejection",
   "boot.timeout",
   "boot.late",
+  // A cabinet that mounted, but more than 4 s after navigation start: carries
+  // `timings` (below) so the slow phones say where their seconds went.
+  "boot.slow",
 ]);
+/** The closed set of `timings` keys boot-guard.js sends, each ms since navigation start. */
+const BOOT_TIMING_KEYS = [
+  "guard",
+  "theme",
+  "dom",
+  "load",
+  "entry",
+  "render",
+  "mounted",
+  "ttfb",
+  "html",
+  "domInteractive",
+  "sessionStart",
+  "sessionEnd",
+] as const;
 const BOOT_STAGES = new Set(["guard", "dom", "load", "entry", "render", "mounted"]);
 const BOOT_READY_STATES = new Set(["loading", "interactive", "complete"]);
 
@@ -172,6 +190,17 @@ function boundedInteger(value: unknown, max: number): number | undefined {
     : undefined;
 }
 
+function bootTimings(value: unknown): Record<string, number> | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  const out: Record<string, number> = {};
+  for (const key of BOOT_TIMING_KEYS) {
+    const ms = boundedInteger(source[key], 3_600_000);
+    if (ms !== undefined) out[key] = ms;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function bootReportFields(
   body: Record<string, unknown>,
   kind: string,
@@ -204,6 +233,8 @@ function bootReportFields(
     scripts: nameList(body["scripts"], 12, 100),
     assets: nameList(body["assets"], 40, 140),
     failed: nameList(body["failed"], 10, 140),
+    mountedMs: boundedInteger(body["mountedMs"], 3_600_000),
+    timings: bootTimings(body["timings"]),
   };
   for (const key of Object.keys(fields)) {
     if (fields[key] === undefined) delete fields[key];

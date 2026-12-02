@@ -5,6 +5,13 @@ import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategi
 import { ExpirationPlugin } from 'workbox-expiration'
 import { CacheableResponsePlugin } from 'workbox-cacheable-response'
 import { apiCacheKey, isCacheableApiPath, isVersionedConfigRead } from './sw-cache-policy'
+import {
+  isConstrainedConnection,
+  runBatched,
+  splitPrecacheManifest,
+  WARM_CONCURRENCY,
+  WARM_DEFERRED_CACHE_MESSAGE,
+} from './sw-deferred-precache'
 // Both modules are dependency-free by design — see the note at the top of
 // `push-key-match.ts`. `lib/push.ts` itself is NOT reachable from here: it
 // imports the SPA API client (axios, i18n, `window`), none of which exists in a
@@ -54,6 +61,19 @@ const STATIC_CACHE = 'static-assets-v4'
 // deletes every `api-responses-*` generation that is no longer current.
 const API_CACHE = 'api-responses-v5'
 const NAV_CACHE = 'navigations-v2'
+// The build files the install did NOT precache (see `sw-deferred-precache.ts`):
+// filled by the warm-up the app asks for, and by any of them the page requests
+// before that. Pruned to the current build's list on every activation.
+const DEFERRED_CACHE = 'deferred-assets-v1'
+
+// Workbox injects the build's file list here. The shell goes to the precache
+// at install; the rest is only listed, and fetched later.
+const { shell: SHELL_MANIFEST, deferred: DEFERRED_PATHS } = splitPrecacheManifest(
+  self.__WB_MANIFEST,
+)
+const DEFERRED_URLS = new Set(
+  DEFERRED_PATHS.map((path) => new URL(path, self.location.href).href),
+)
 
 // ─── Strategy Configuration ────────────────────────────────────────────────────
 // These define the ONLY valid strategy-to-route mappings.
@@ -108,8 +128,8 @@ self.addEventListener('activate', (event) => {
       // application on the origin; deleting unknown names can destroy caches
       // owned by another app or a future worker.
       const cacheNames = await caches.keys()
-      const validCaches = [STATIC_CACHE, API_CACHE, NAV_CACHE]
-      const ownedCachePrefixes = ['static-assets-', 'api-responses-', 'navigations-']
+      const validCaches = [STATIC_CACHE, API_CACHE, NAV_CACHE, DEFERRED_CACHE]
+      const ownedCachePrefixes = ['static-assets-', 'api-responses-', 'navigations-', 'deferred-assets-']
       await Promise.all(
         cacheNames
           .filter(
@@ -119,6 +139,10 @@ self.addEventListener('activate', (event) => {
           )
           .map((name) => caches.delete(name)),
       )
+
+      // Files of earlier builds leave the deferred cache with the build that
+      // listed them, as they leave the precache.
+      await pruneDeferredCache()
 
       // Take control of all clients immediately
       await self.clients.claim()
@@ -132,9 +156,81 @@ self.addEventListener('activate', (event) => {
 // registration + skipWaiting here means a redeploy is picked up on the next
 // load. Combined with NetworkFirst navigations (below) the fresh index.html
 // always references the fresh hashed bundles.
-self.addEventListener('install', () => {
+self.addEventListener('install', (event) => {
   void self.skipWaiting()
+  // Before Workbox's activate step drops them from the precache: the files an
+  // earlier worker precached in full and this one only defers move to the
+  // deferred cache, so an upgrade does not download them again.
+  event.waitUntil(adoptDeferredFromEarlierCaches().catch(() => undefined))
 })
+
+async function adoptDeferredFromEarlierCaches(): Promise<void> {
+  if (DEFERRED_URLS.size === 0) return
+  const sources: Cache[] = []
+  for (const name of ['workbox-precache-v2-' + self.location.origin + '/', STATIC_CACHE]) {
+    if (await caches.has(name)) sources.push(await caches.open(name))
+  }
+  if (sources.length === 0) return
+  const target = await caches.open(DEFERRED_CACHE)
+  const have = new Set((await target.keys()).map((request) => request.url))
+  for (const url of DEFERRED_URLS) {
+    if (have.has(url)) continue
+    for (const source of sources) {
+      const hit = await source.match(url, { ignoreSearch: true })
+      if (hit && hit.status === 200) {
+        await target.put(url, hit)
+        break
+      }
+    }
+  }
+}
+
+async function pruneDeferredCache(): Promise<void> {
+  if (!(await caches.has(DEFERRED_CACHE))) return
+  const cache = await caches.open(DEFERRED_CACHE)
+  for (const request of await cache.keys()) {
+    if (!DEFERRED_URLS.has(request.url)) await cache.delete(request)
+  }
+}
+
+// ─── Deferred warm-up ─────────────────────────────────────────────────────────
+// The app posts WARM_DEFERRED_CACHE_MESSAGE once the first screen is done
+// (`lib/cache-warmup.ts`). Low priority, WARM_CONCURRENCY files at a time,
+// skipping what is cached already; nothing on Save-Data or 2G; it gives up
+// after a few failures in a row (offline). One run at a time.
+let warming: Promise<void> | null = null
+
+async function warmDeferredCache(): Promise<void> {
+  const connection = (self.navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } })
+    .connection
+  if (isConstrainedConnection(connection)) return
+  if (DEFERRED_URLS.size === 0) return
+  const cache = await caches.open(DEFERRED_CACHE)
+  const have = new Set((await cache.keys()).map((request) => request.url))
+  const todo = [...DEFERRED_URLS].filter((url) => !have.has(url))
+  let failuresInARow = 0
+  await runBatched(
+    todo,
+    WARM_CONCURRENCY,
+    async (url) => {
+      try {
+        const response = await fetch(url, {
+          credentials: 'same-origin',
+          priority: 'low',
+        } as RequestInit)
+        if (response.status === 200) {
+          await cache.put(url, response)
+          failuresInARow = 0
+        } else {
+          failuresInARow += 1
+        }
+      } catch {
+        failuresInARow += 1
+      }
+    },
+    () => failuresInARow >= 3,
+  )
+}
 
 // ─── Precaching (Application Shell) ───────────────────────────────────────────
 // Workbox injects the precache manifest here at build time. This caches HTML,
@@ -144,7 +240,7 @@ self.addEventListener('install', () => {
 // initial evaluation (it adds install/activate listeners). The ROUTE that
 // answers requests from that precache is registered further down, on purpose —
 // see `addPrecacheRoute()` below the navigation route.
-precache(self.__WB_MANIFEST)
+precache(SHELL_MANIFEST)
 
 // ─── Navigations (HTML): Network-First ────────────────────────────────────────
 // CRITICAL: HTML navigations MUST be network-first, never cache-first. An SPA's
@@ -186,6 +282,25 @@ registerRoute(navigationRoute)
 // already wired below (`NAV_CACHE`, then the precached shell in the catch
 // handler).
 addPrecacheRoute()
+
+// ─── Deferred build files: Cache-First from their own cache ───────────────────
+// Before the static route, so a deferred file — warmed or requested by the page
+// before the warm-up — lives in DEFERRED_CACHE (no 100-entry expiry, pruned per
+// build) rather than in the runtime static cache. Same-origin, fingerprinted,
+// 200 only.
+const deferredAssetsRoute = new Route(
+  ({ request, url }) =>
+    request.mode !== 'navigate' &&
+    url.origin === self.location.origin &&
+    DEFERRED_URLS.has(url.origin + url.pathname),
+  new CacheFirst({
+    cacheName: DEFERRED_CACHE,
+    matchOptions: { ignoreSearch: true },
+    plugins: [new CacheableResponsePlugin({ statuses: [200] })],
+  }),
+)
+
+registerRoute(deferredAssetsRoute)
 
 // ─── Static Assets: Cache-First Strategy ──────────────────────────────────────
 // Matches hashed build assets (JS, CSS, fonts, images) on THIS origin. These
@@ -361,6 +476,16 @@ setCatchHandler(async ({ request }) => {
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting()
+  }
+  if (event.data && event.data.type === WARM_DEFERRED_CACHE_MESSAGE) {
+    if (!warming) {
+      warming = warmDeferredCache()
+        .catch(() => undefined)
+        .finally(() => {
+          warming = null
+        })
+    }
+    event.waitUntil(warming)
   }
 })
 

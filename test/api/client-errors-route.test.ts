@@ -217,6 +217,57 @@ describe('client-errors route', () => {
       expect(ctx).not.toHaveProperty('injected');
     });
 
+    it('logs boot.slow with whitelisted integer timings only', async () => {
+      resetBootReportBudget();
+      const report = vi.fn(async (_report: unknown) => ({ ok: true }));
+      const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];
+      const status = await post(makeLoggedApp(report, lines), '/api/v1/client-errors', {
+        kind: 'boot.slow',
+        message: 'app mounted after 9120 ms',
+        url: '/',
+        stage: 'mounted',
+        readyState: 'complete',
+        swControlled: 1,
+        mountedMs: 9120,
+        timings: {
+          guard: 40,
+          theme: 6100,
+          entry: 7900,
+          mounted: 9120,
+          sessionStart: 8000,
+          sessionEnd: 8400,
+          bogus: 5,
+          dom: -1,
+          load: 'x',
+          render: 1.5,
+        },
+      });
+      expect(status).toBe(204);
+      expect(report).not.toHaveBeenCalled();
+      expect(lines).toHaveLength(1);
+      expect(lines[0].message).toBe('client-boot-error boot.slow');
+      expect(lines[0].ctx).toMatchObject({ kind: 'boot.slow', stage: 'mounted', mountedMs: 9120, swControlled: 1 });
+      expect(lines[0].ctx['timings']).toEqual({
+        guard: 40,
+        theme: 6100,
+        entry: 7900,
+        mounted: 9120,
+        sessionStart: 8000,
+        sessionEnd: 8400,
+      });
+    });
+
+    it('drops a non-object timings field', async () => {
+      resetBootReportBudget();
+      const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];
+      await post(makeLoggedApp(vi.fn(async () => ({ ok: true })), lines), '/api/v1/client-errors', {
+        kind: 'boot.slow',
+        message: 'slow',
+        timings: ['guard', 1],
+      });
+      expect(lines[0].ctx).not.toHaveProperty('timings');
+    });
+
     it('drops reports over the process-wide per-minute cap but still answers 204', async () => {
       resetBootReportBudget();
       const lines: Array<{ ctx: Record<string, unknown>; message: string }> = [];

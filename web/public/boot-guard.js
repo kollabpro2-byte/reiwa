@@ -17,6 +17,8 @@
  * The app flips `window.__reiwaBooted = true` after its first commit
  * (`web/src/lib/boot-signal.tsx`) and moves `window.__reiwaBootStage` along:
  * guard -> dom -> load, and entry -> render -> mounted from the bundle.
+ * A boot that completes but takes longer than SLOW_MS sends one `boot.slow`
+ * report with the stage timings (see timings()).
  * Server side: `src/api/routes/client-errors.ts` logs `kind: boot.*` reports
  * under the prefix `client-boot-error`.
  */
@@ -31,6 +33,10 @@
   var ENDPOINT = '/api/v1/client-errors';
   var MAX_REPORTS = 5;
   var WATCHDOG_MS = 15000;
+  // A cabinet that DID mount, but later than this after navigation start, sends
+  // one `boot.slow` report with its stage timings: the slow phones we cannot
+  // reproduce tell us where their seconds went.
+  var SLOW_MS = 4000;
   var GIVE_UP_MS = 300000;
 
   var startedAt = new Date().getTime();
@@ -44,6 +50,19 @@
   function elapsed() {
     return new Date().getTime() - startedAt;
   }
+
+  // Milliseconds since navigation start (performance.now), or -1 without it.
+  function perfNow() {
+    try {
+      if (w.performance && typeof w.performance.now === 'function') return Math.round(w.performance.now());
+    } catch (e) {}
+    return -1;
+  }
+
+  // Stage times, all in ms since navigation start. `guard`, `dom` and `load`
+  // are recorded here; `theme` by theme-bootstrap.js (`__reiwaThemeDoneAt`);
+  // `entry`, `render`, `mounted` by the bundle (`__reiwaBootTimes`).
+  var marks = { guard: perfNow() };
 
   function cut(value, max) {
     var s = value === undefined || value === null ? '' : String(value);
@@ -174,11 +193,54 @@
   });
 
   d.addEventListener('DOMContentLoaded', function () {
+    marks.dom = perfNow();
     if (w.__reiwaBootStage === 'guard') w.__reiwaBootStage = 'dom';
   });
   w.addEventListener('load', function () {
+    marks.load = perfNow();
     if (w.__reiwaBootStage === 'guard' || w.__reiwaBootStage === 'dom') w.__reiwaBootStage = 'load';
   });
+
+  function wholeMs(value) {
+    return typeof value === 'number' && value >= 0 && value < 3600000 ? Math.round(value) : undefined;
+  }
+
+  // Where the boot's time went: navigation milestones, the stage marks, and the
+  // first /api/v1/session request. Integers only; a missing one is left out.
+  function timings() {
+    var out = {};
+    function put(key, value) {
+      var v = wholeMs(value);
+      if (v !== undefined) out[key] = v;
+    }
+    try {
+      put('guard', marks.guard);
+      put('theme', w.__reiwaThemeDoneAt);
+      put('dom', marks.dom);
+      put('load', marks.load);
+      var bt = w.__reiwaBootTimes || {};
+      put('entry', bt.entry);
+      put('render', bt.render);
+      put('mounted', bt.mounted);
+      var perf = w.performance;
+      var nav = perf && perf.getEntriesByType ? perf.getEntriesByType('navigation')[0] : null;
+      if (nav) {
+        put('ttfb', nav.responseStart);
+        put('html', nav.responseEnd);
+        put('domInteractive', nav.domInteractive);
+      }
+      var res = perf && perf.getEntriesByType ? perf.getEntriesByType('resource') : [];
+      var i;
+      for (i = 0; i < res.length; i += 1) {
+        if (res[i].name && res[i].name.indexOf('/api/v1/session') !== -1) {
+          put('sessionStart', res[i].startTime);
+          put('sessionEnd', res[i].responseEnd);
+          break;
+        }
+      }
+    } catch (e) {}
+    return out;
+  }
 
   // Names only: which same-origin /assets files the page asked for and how they
   // went. `s` is the transfer size (0 for a cache hit), `t` the duration in ms.
@@ -271,12 +333,27 @@
     };
   }
 
+  var finished = false;
   var timer = w.setInterval(function () {
     try {
+      if (finished) return;
       if (w.__reiwaBooted === true) {
+        finished = true;
         w.clearInterval(timer);
         hideOverlay();
-        if (timeoutFired) report('boot.late', 'app mounted after the boot timeout', {}, true);
+        if (timeoutFired) {
+          report('boot.late', 'app mounted after the boot timeout', { timings: timings() }, true);
+          return;
+        }
+        var bt = w.__reiwaBootTimes || {};
+        var mountedAt = typeof bt.mounted === 'number' ? bt.mounted : perfNow();
+        if (mountedAt < 0) mountedAt = elapsed();
+        if (mountedAt > SLOW_MS) {
+          var slow = extras();
+          slow.timings = timings();
+          slow.mountedMs = Math.round(mountedAt);
+          report('boot.slow', 'app mounted after ' + Math.round(mountedAt) + ' ms', slow, true);
+        }
         return;
       }
       var t = elapsed();

@@ -97,8 +97,13 @@ beforeAll(async () => {
   });
 });
 
+// The generic static route. The other cache-first route is the deferred-build
+// route (`deferred-assets-*`), which matches only the URLs the injected
+// manifest listed as deferred — none here, since nothing injected one.
 function cacheFirstRoutes(): CapturedRoute[] {
-  return routes.filter((route) => route.strategyName === "CacheFirst");
+  return routes.filter(
+    (route) => route.strategyName === "CacheFirst" && route.cacheName.startsWith("static-assets-"),
+  );
 }
 
 describe("service worker static-asset route", () => {
@@ -106,6 +111,16 @@ describe("service worker static-asset route", () => {
     // Guards the rest of this file: a stubbed-out import that registered
     // nothing would make every "does not match" assertion below vacuous.
     expect(cacheFirstRoutes()).toHaveLength(1);
+  });
+
+  it("adds exactly one other cache-first route, the deferred-build one, which matches only listed files", () => {
+    const deferred = routes.filter(
+      (route) => route.strategyName === "CacheFirst" && !route.cacheName.startsWith("static-assets-"),
+    );
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0].cacheName).toMatch(/^deferred-assets-v\d+$/);
+    const origin = self.location.origin;
+    expect(deferred[0].match(fetchOf(`${origin}/assets/index-a1b2c3.js`, "script"))).toBe(false);
   });
 
   it("never cache-firsts a cross-origin script", () => {
